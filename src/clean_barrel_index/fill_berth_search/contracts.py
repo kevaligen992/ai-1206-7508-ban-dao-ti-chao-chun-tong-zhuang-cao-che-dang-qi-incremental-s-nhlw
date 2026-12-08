@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from clean_barrel_index.leach_abort_revoker.contracts import BookableWindow
+
 
 @dataclass(frozen=True, slots=True)
 class BerthSearchQuery:
@@ -60,6 +62,8 @@ class FusedBerthCandidate:
     particle_005um: int
     capacity_liters: int
     cycle_count: int
+    bookable_windows: tuple[BookableWindow, ...] = ()
+    partially_blocked: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +85,8 @@ class FusedBerthCandidate:
             "particle_005um": self.particle_005um,
             "capacity_liters": self.capacity_liters,
             "cycle_count": self.cycle_count,
+            "partially_blocked": self.partially_blocked,
+            "bookable_windows": [w.to_dict() for w in self.bookable_windows],
         }
 
 
@@ -94,3 +100,4 @@ class BerthSearchOutcome:
     cache_hits_total: int = 0
     cache_misses_total: int = 0
     invalidations_total: int = 0
+    blocked_slot_ids: list[str] = field(default_factory=list)

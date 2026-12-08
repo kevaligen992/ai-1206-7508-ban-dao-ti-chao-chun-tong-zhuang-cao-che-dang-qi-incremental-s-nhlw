@@ -25,6 +25,7 @@ def compute_config_hash(
     policy: dict[str, Any],
     segment_digest: str,
     tombstone_json: str,
+    clearance_json: str = "[]",
 ) -> str:
     canonical = json.dumps(
         {
@@ -32,6 +33,7 @@ def compute_config_hash(
             "policy": policy,
             "segment_digest": segment_digest,
             "tombstone_digest": hashlib.sha256(tombstone_json.encode("utf-8")).hexdigest(),
+            "clearance_digest": hashlib.sha256(clearance_json.encode("utf-8")).hexdigest(),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -127,12 +129,14 @@ class TankerEpochVaultService:
                     )
 
             tomb_json = self._revoker.serialize_tombstones()
+            clear_json = self._revoker.serialize_clearances()
             pre_digest = self._index.current_digest()
             new_cfg_hash = compute_config_hash(
                 epoch_id=request.target_epoch_id,
                 policy=merged_policy,
                 segment_digest=pre_digest,
                 tombstone_json=tomb_json,
+                clearance_json=clear_json,
             )
 
             # Check optimistic lock before mutating in-memory segments/snapshots.
@@ -152,11 +156,13 @@ class TankerEpochVaultService:
             )
             self._revoker.capture_snapshot(request.target_epoch_id)
             tomb_json = self._revoker.serialize_tombstones()
+            clear_json = self._revoker.serialize_clearances()
             final_cfg_hash = compute_config_hash(
                 epoch_id=request.target_epoch_id,
                 policy=merged_policy,
                 segment_digest=merge_rep.segment_digest,
                 tombstone_json=tomb_json,
+                clearance_json=clear_json,
             )
             policy_json = json.dumps(merged_policy, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             commit = self._wal.commit_epoch_transition(
@@ -165,12 +171,17 @@ class TankerEpochVaultService:
                 new_config_hash=final_cfg_hash,
                 segment_digest=merge_rep.segment_digest,
                 tombstone_json=tomb_json,
+                clearance_json=clear_json,
                 policy_json=policy_json,
                 save_snapshot=True,
             )
             if not commit.committed:
                 self._index.restore_epoch_snapshot(head.epoch_id, head.config_hash)
-                self._revoker.restore_snapshot(head.epoch_id)
+                self._revoker.restore_from_state(
+                    head.epoch_id,
+                    tombstone_json=head.tombstone_json,
+                    clearance_json=head.clearance_json,
+                )
                 return EpochTransitionResult(
                     accepted=False,
                     status_code=commit.status_code,
@@ -192,6 +203,7 @@ class TankerEpochVaultService:
                     "active_slots": merge_rep.active_slots,
                     "segment_digest": merge_rep.segment_digest,
                     "tombstones": len(self._revoker.active_tombstones()),
+                    "clearances": len(self._revoker.active_clearances()),
                 },
             )
             self._wal.persist_ledger_entry(
@@ -229,6 +241,7 @@ class TankerEpochVaultService:
             target_cfg_hash = str(snap["config_hash"])
             target_seg_digest = str(snap["segment_digest"])
             target_tomb_json = str(snap["tombstone_json"])
+            target_clear_json = str(snap.get("clearance_json", "[]"))
             target_policy_json = str(snap["policy_json"])
 
             commit = self._wal.commit_epoch_transition(
@@ -237,6 +250,7 @@ class TankerEpochVaultService:
                 new_config_hash=target_cfg_hash,
                 segment_digest=target_seg_digest,
                 tombstone_json=target_tomb_json,
+                clearance_json=target_clear_json,
                 policy_json=target_policy_json,
                 save_snapshot=False,
             )
@@ -249,7 +263,11 @@ class TankerEpochVaultService:
                     detail=commit.detail,
                 )
 
-            self._revoker.restore_from_serialized(request.target_epoch_id, target_tomb_json)
+            self._revoker.restore_from_state(
+                request.target_epoch_id,
+                tombstone_json=target_tomb_json,
+                clearance_json=target_clear_json,
+            )
             self._index.restore_epoch_snapshot(request.target_epoch_id, target_cfg_hash)
             if target_policy_json and target_policy_json != "{}":
                 self._policy = json.loads(target_policy_json)
@@ -266,6 +284,7 @@ class TankerEpochVaultService:
                     "restored_epoch": request.target_epoch_id,
                     "segment_digest": target_seg_digest,
                     "tombstones": len(self._revoker.active_tombstones()),
+                    "clearances": len(self._revoker.active_clearances()),
                 },
             )
             self._wal.persist_ledger_entry(

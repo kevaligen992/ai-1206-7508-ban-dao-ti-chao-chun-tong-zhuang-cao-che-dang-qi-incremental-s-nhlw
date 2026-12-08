@@ -24,6 +24,7 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/tankers/deltas", "description": "Ingest incremental tanker slot deltas"},
     {"method": "POST", "path": "/api/leach/revoke", "description": "Evaluate ICP-MS alerts and issue tombstones"},
     {"method": "POST", "path": "/api/leach/restore", "description": "Restore tombstone snapshot by epoch_id"},
+    {"method": "POST", "path": "/api/leach/reinspect", "description": "Submit idempotent wash reinspection clearance reports"},
     {"method": "POST", "path": "/api/berths/search", "description": "Multi-signal RRF fill berth retrieval"},
     {"method": "POST", "path": "/api/purity/score", "description": "Batch-invariant Welford purity scoring"},
     {"method": "POST", "path": "/api/epoch/advance", "description": "Optimistic-locked atomic epoch switch"},
@@ -152,6 +153,18 @@ class CleanBarrelRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     {"status": "RESTORED", "epoch_id": snap.epoch_id, "tombstones": snap.total_count},
                 )
+                return
+
+            if path == "/api/leach/reinspect":
+                reports = body.get("reports")
+                if not isinstance(reports, list) or not reports:
+                    raise ValueError("'reports' must be a non-empty list")
+                res = self.pipeline.submit_reinspections(
+                    reports,
+                    epoch_id=body.get("epoch_id"),
+                    publish_epoch_id=body.get("publish_epoch_id"),
+                )
+                self._write_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/berths/search":

@@ -19,6 +19,7 @@ class WalEpochState:
     updated_ts: int
     degraded_mode: bool
     degraded_reason: str
+    clearance_json: str = "[]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +117,10 @@ class TankerWalStore:
                 );
                 """
             )
+            self._migrate_add_column("epoch_head", "clearance_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._migrate_add_column(
+                "epoch_snapshots", "clearance_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
             row = self._conn.execute("SELECT epoch_id FROM epoch_head WHERE lock_id = 1;").fetchone()
             if row is None:
                 now_ts = int(time.time())
@@ -123,8 +128,8 @@ class TankerWalStore:
                     """
                     INSERT INTO epoch_head (
                         lock_id, epoch_id, epoch_version, config_hash,
-                        segment_digest, tombstone_json, updated_ts
-                    ) VALUES (1, ?, 1, ?, '', '[]', ?);
+                        segment_digest, tombstone_json, clearance_json, updated_ts
+                    ) VALUES (1, ?, 1, ?, '', '[]', '[]', ?);
                     """,
                     (initial_epoch, initial_config_hash, now_ts),
                 )
@@ -132,11 +137,19 @@ class TankerWalStore:
                     """
                     INSERT OR IGNORE INTO epoch_snapshots (
                         epoch_id, epoch_version, config_hash, segment_digest,
-                        tombstone_json, policy_json, created_ts
-                    ) VALUES (?, 1, ?, '', '[]', '{}', ?);
+                        tombstone_json, clearance_json, policy_json, created_ts
+                    ) VALUES (?, 1, ?, '', '[]', '[]', '{}', ?);
                     """,
                     (initial_epoch, initial_config_hash, now_ts),
                 )
+
+    def _migrate_add_column(self, table: str, column: str, decl: str) -> None:
+        existing = {
+            str(info["name"])
+            for info in self._conn.execute(f"PRAGMA table_info({table});").fetchall()
+        }
+        if column not in existing:
+            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl};")
 
     @property
     def degraded_mode(self) -> bool:
@@ -154,7 +167,8 @@ class TankerWalStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT epoch_id, epoch_version, config_hash, segment_digest, tombstone_json, updated_ts
+                SELECT epoch_id, epoch_version, config_hash, segment_digest,
+                       tombstone_json, clearance_json, updated_ts
                 FROM epoch_head WHERE lock_id = 1;
                 """
             ).fetchone()
@@ -168,6 +182,7 @@ class TankerWalStore:
                 updated_ts=int(row["updated_ts"]),
                 degraded_mode=self._degraded_mode,
                 degraded_reason=self._degraded_reason,
+                clearance_json=str(row["clearance_json"]),
             )
 
     def read_snapshot(self, epoch_id: str) -> dict[str, Any] | None:
@@ -175,7 +190,7 @@ class TankerWalStore:
             row = self._conn.execute(
                 """
                 SELECT epoch_id, epoch_version, config_hash, segment_digest,
-                       tombstone_json, policy_json, created_ts
+                       tombstone_json, clearance_json, policy_json, created_ts
                 FROM epoch_snapshots WHERE epoch_id = ?;
                 """,
                 (epoch_id,),
@@ -188,6 +203,7 @@ class TankerWalStore:
                 "config_hash": str(row["config_hash"]),
                 "segment_digest": str(row["segment_digest"]),
                 "tombstone_json": str(row["tombstone_json"]),
+                "clearance_json": str(row["clearance_json"]),
                 "policy_json": str(row["policy_json"]),
                 "created_ts": int(row["created_ts"]),
             }
@@ -200,6 +216,7 @@ class TankerWalStore:
         new_config_hash: str,
         segment_digest: str,
         tombstone_json: str,
+        clearance_json: str = "[]",
         policy_json: str = "{}",
         save_snapshot: bool = True,
     ) -> WalCommitOutcome:
@@ -209,7 +226,8 @@ class TankerWalStore:
                 self._conn.execute("BEGIN IMMEDIATE;")
                 cur_row = self._conn.execute(
                     """
-                    SELECT epoch_id, epoch_version, config_hash, segment_digest, tombstone_json, updated_ts
+                    SELECT epoch_id, epoch_version, config_hash, segment_digest,
+                           tombstone_json, clearance_json, updated_ts
                     FROM epoch_head WHERE lock_id = 1;
                     """
                 ).fetchone()
@@ -226,6 +244,7 @@ class TankerWalStore:
                         updated_ts=int(cur_row["updated_ts"]),
                         degraded_mode=self._degraded_mode,
                         degraded_reason=self._degraded_reason,
+                        clearance_json=str(cur_row["clearance_json"]),
                     )
                     return WalCommitOutcome(
                         committed=False,
@@ -239,7 +258,7 @@ class TankerWalStore:
                     """
                     UPDATE epoch_head
                     SET epoch_id = ?, epoch_version = ?, config_hash = ?,
-                        segment_digest = ?, tombstone_json = ?, updated_ts = ?
+                        segment_digest = ?, tombstone_json = ?, clearance_json = ?, updated_ts = ?
                     WHERE lock_id = 1 AND epoch_version = ?;
                     """,
                     (
@@ -248,6 +267,7 @@ class TankerWalStore:
                         new_config_hash,
                         segment_digest,
                         tombstone_json,
+                        clearance_json,
                         now_ts,
                         expected_version,
                     ),
@@ -266,8 +286,8 @@ class TankerWalStore:
                         """
                         INSERT OR REPLACE INTO epoch_snapshots (
                             epoch_id, epoch_version, config_hash, segment_digest,
-                            tombstone_json, policy_json, created_ts
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                            tombstone_json, clearance_json, policy_json, created_ts
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         (
                             target_epoch_id,
@@ -275,6 +295,7 @@ class TankerWalStore:
                             new_config_hash,
                             segment_digest,
                             tombstone_json,
+                            clearance_json,
                             policy_json,
                             now_ts,
                         ),

@@ -184,6 +184,90 @@ class CleanBarrelPipeline:
             "epoch_transition": transition_dict,
         }
 
+    def submit_reinspections(
+        self,
+        reports: list[dict[str, Any]],
+        *,
+        epoch_id: str | None = None,
+        publish_epoch_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record wash/reinspection clearances.
+
+        Each report is idempotent on ``report_id`` at two layers: the revoker
+        ignores duplicate submissions, and the hash-chained ledger appends at most
+        one ``REINSPECTION_RELEASE`` per report, so a retried failed submit releases
+        the affected windows exactly once on the audit ledger.
+        """
+        results = []
+        effective_reports = 0
+        for raw in reports:
+            tier = self.intake.canonicalize_grade(str(raw.get("purity_grade", "")))
+            result = self.revoker.submit_raw_reinspection(raw, canonical_tier=tier, epoch_id=epoch_id)
+            results.append(result.to_dict())
+            if result.accepted and not result.duplicate and result.clearance is not None:
+                effective_reports += 1
+                head = self.vault.current_epoch()
+                payload = {
+                    "idempotency_key": f"REINSPECTION:{result.clearance.report_id}",
+                    "report_id": result.clearance.report_id,
+                    "tanker_id": result.clearance.tanker_id,
+                    "clearance_id": result.clearance.clearance_id,
+                    "window_start_ts": result.clearance.start_ts,
+                    "window_end_ts": result.clearance.end_ts,
+                    "lab_batch_id": result.clearance.lab_batch_id,
+                    "wash_cycle_count": result.clearance.wash_cycle_count,
+                }
+                entry, created = self.ledger.append_idempotent_event(
+                    idempotency_key=payload["idempotency_key"],
+                    event_kind="REINSPECTION_RELEASE",
+                    epoch_id=head.epoch_id,
+                    epoch_version=head.epoch_version,
+                    config_hash=head.config_hash,
+                    actor=str(raw.get("actor", "lab-reinspector")),
+                    reason="WASH_REINSPECTION_CLEARANCE",
+                    payload=payload,
+                )
+                if created:
+                    self.wal.persist_ledger_entry(
+                        seq_no=entry.seq_no,
+                        event_kind=entry.event_kind,
+                        epoch_id=entry.epoch_id,
+                        epoch_version=entry.epoch_version,
+                        config_hash=entry.config_hash,
+                        actor=entry.actor,
+                        reason=entry.reason,
+                        payload=entry.payload,
+                        prev_hash=entry.prev_hash,
+                        entry_hash=entry.entry_hash,
+                        recorded_ts=entry.recorded_ts,
+                    )
+
+        transition_dict = None
+        target_ep = publish_epoch_id or (
+            f"{self.vault.current_epoch().epoch_id}-reinsp-{self.vault.current_epoch().epoch_version + 1}"
+            if effective_reports
+            else None
+        )
+        if effective_reports and target_ep:
+            head = self.vault.current_epoch()
+            trans = self.vault.advance_epoch(
+                EpochSwitchRequest(
+                    target_epoch_id=target_ep,
+                    expected_version=head.epoch_version,
+                    actor="lab-reinspector",
+                    reason="REINSPECTION_CLEARANCE_PUBLISH",
+                )
+            )
+            transition_dict = trans.to_dict()
+
+        return {
+            "submitted": len(reports),
+            "effective_new_clearances": effective_reports,
+            "duplicate_retries": sum(1 for r in results if r["duplicate"]),
+            "results": results,
+            "epoch_transition": transition_dict,
+        }
+
     def search_and_score(
         self,
         *,
@@ -226,6 +310,7 @@ class CleanBarrelPipeline:
             "canonical_grade": canon_tier,
             "canonical_chemical": canon_chem,
             "revoked_filtered_ids": search_out.revoked_filtered_ids,
+            "blocked_slot_ids": search_out.blocked_slot_ids,
             "candidates": [c.to_dict() for c in search_out.candidates],
             "purity_scoring": score_out.to_dict(),
         }
@@ -255,6 +340,21 @@ class CleanBarrelPipeline:
             window_end="2026-12-06T12:00:00Z",
         )
 
+        reinspect_doc = _load_json(self.sample_dir / "reinspection_clearance_reports.json")
+        reinspect_res = self.submit_reinspections(
+            reinspect_doc["reports"], publish_epoch_id="epoch-20261206-004"
+        )
+        # Re-submitting the identical report must be a no-op idempotent retry.
+        reinspect_retry = self.submit_reinspections(reinspect_doc["reports"])
+        after_clearance = self.search_and_score(
+            grade="G5",
+            chemical="HF-49-EL",
+            diss_valve="DISS_632",
+            berth_hub="FAB12-BAY-A1",
+            window_start="2026-12-06T10:00:00Z",
+            window_end="2026-12-06T12:00:00Z",
+        )
+
         cur = self.vault.current_epoch()
         rollback_res = self.vault.rollback_epoch(
             EpochRollbackRequest(
@@ -272,6 +372,9 @@ class CleanBarrelPipeline:
             "search_before_revoke": before_revoke,
             "leach_revocation": revoke_res,
             "search_after_revoke": after_revoke,
+            "reinspection": reinspect_res,
+            "reinspection_retry": reinspect_retry,
+            "search_after_clearance": after_clearance,
             "rollback": rollback_res.to_dict(),
             "ledger_summary": self.ledger.summarize(),
             "ledger_export": export_res.to_dict(),

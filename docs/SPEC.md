@@ -42,3 +42,11 @@
 ## 6. 原子事务与配置哈希传播
 - `tanker_epoch_vault` 在 SQLite WAL `BEGIN IMMEDIATE` 事务内检验 `WHERE lock_id = 1 AND epoch_version = ?`，版本号不匹配时返回 `STALE_EPOCH_CONFLICT`。
 - 每次世代推进或回滚均重新计算 `config_hash`（SHA-256），并同步失效 `ppt_grade_slot_idx`、`fill_berth_search`、`ultrapure_index_ledger` 三路缓存。
+
+## 7. 析出撤单、复检放行与可约窗口裁定
+- **整档隔离（full-slot quarantine）**：槽车一旦存在与档期半开窗重叠的生效撤单墓碑，整条档期默认不可约；档期是否被封禁只按**档期自身窗口** `[slot.start_ts, slot.end_ts)` 裁定，查询窗口仅用于最终裁剪可约子段，因此收窄查询时间无法避开早先告警。
+- **复检放行（reinspection clearance）**：冲洗复检报告只对其声明的半开窗 `[start_ts, end_ts)` 证实洁净；放行与生效墓碑取交后重开，未被证实的隔离段保持停用，未覆盖到的其余档期不自动恢复，避免整档停用错过后续灌装单。
+- **跨边界裁定**：同一档期横跨复检前后时，系统以 `可约段 = ∪(墓碑 ∩ 复检放行窗)` 并与查询窗再取交，输出确定性的可约半开子段列表 `bookable_windows`，而非整条槽车的全有/全无。
+- **报告幂等**：复检报告以 `report_id` 为幂等键。重试同一报告（含首次提交失败后的重试）在撤单域返回 `REINSPECTION_DUPLICATE_IGNORED` 且不产生第二条放行；台账 `append_idempotent_event` 以 `REINSPECTION:<report_id>` 为键，哈希链上每个报告最多追加一条 `REINSPECTION_RELEASE`，复检放行在台账上只生效一次。
+- **世代持久化**：墓碑与复检放行分别序列化为 `tombstone_json` / `clearance_json`，纳入 SQLite 世代快照与 `config_hash`。世代切换或回滚后，目标世代仍生效的撤单与放行从快照原样恢复；目标世代之后才登记的状态不复活，`report_id` 去重索引随快照重建。
+- **半开相邻不合并**：窗口并集仅合并严格重叠（`start < prev_end`）的半开区间，边界相接（`start == prev_end`）保持独立，确保 `[a,b)` 与 `[b,c)` 不会被误并成一段隔离。

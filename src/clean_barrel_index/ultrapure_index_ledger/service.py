@@ -63,6 +63,7 @@ class UltrapureIndexLedgerService:
         self._cache_hits = 0
         self._cache_misses = 0
         self._invalidations = 0
+        self._idempotency_index: dict[str, int] = {}
 
     def append_event(
         self,
@@ -112,9 +113,51 @@ class UltrapureIndexLedgerService:
             self._summary_cache.clear()
             return entry
 
+    def append_idempotent_event(
+        self,
+        *,
+        idempotency_key: str,
+        event_kind: str,
+        epoch_id: str,
+        epoch_version: int,
+        config_hash: str,
+        actor: str,
+        reason: str,
+        payload: dict[str, Any] | None = None,
+        recorded_ts: int | None = None,
+    ) -> tuple[LedgerChainEntry, bool]:
+        """Append a hash-chained event keyed for idempotent retries.
+
+        Returns ``(entry, created)``. A repeated ``idempotency_key`` (e.g. the same
+        reinspection report retried after a failed submit) returns the original
+        entry with ``created=False`` and never appends a second ledger row, so the
+        clearance takes effect exactly once on the audit chain.
+        """
+        with self._lock:
+            existing_seq = self._idempotency_index.get(idempotency_key)
+            if existing_seq is not None:
+                return self._entries[existing_seq - 1], False
+            entry = self.append_event(
+                event_kind=event_kind,
+                epoch_id=epoch_id,
+                epoch_version=epoch_version,
+                config_hash=config_hash,
+                actor=actor,
+                reason=reason,
+                payload=payload,
+                recorded_ts=recorded_ts,
+            )
+            self._idempotency_index[idempotency_key] = entry.seq_no
+            return entry, True
+
     def load_entries(self, entries: list[LedgerChainEntry]) -> None:
         with self._lock:
             self._entries = list(entries)
+            self._idempotency_index = {}
+            for entry in self._entries:
+                key = entry.payload.get("idempotency_key")
+                if isinstance(key, str) and key and key not in self._idempotency_index:
+                    self._idempotency_index[key] = entry.seq_no
             if self._entries:
                 self._epoch_id = self._entries[-1].epoch_id
                 self._config_hash = self._entries[-1].config_hash

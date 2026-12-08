@@ -9,6 +9,7 @@ from clean_barrel_index.fill_berth_search.contracts import (
     FusedBerthCandidate,
     SignalChannelScore,
 )
+from clean_barrel_index.leach_abort_revoker.contracts import BookableWindow
 from clean_barrel_index.leach_abort_revoker.service import LeachAbortRevokerService
 from clean_barrel_index.ppt_grade_slot_idx.contracts import InvertedQuerySpec, SlotPostingEntry
 from clean_barrel_index.ppt_grade_slot_idx.service import PptGradeSlotIndexService
@@ -88,6 +89,7 @@ class FillBerthSearchService:
                     cache_hits_total=self._hits,
                     cache_misses_total=self._misses,
                     invalidations_total=self._invalidations,
+                    blocked_slot_ids=list(cached.blocked_slot_ids),
                 )
 
             self._misses += 1
@@ -105,16 +107,34 @@ class FillBerthSearchService:
 
             eligible: dict[str, SlotPostingEntry] = {}
             inv_raw_by_slot: dict[str, float] = {}
+            bookable_by_slot: dict[str, list[BookableWindow]] = {}
             revoked_ids: list[str] = []
+            blocked_ids: list[str] = []
 
             for entry, raw_inv in inv_hits:
-                check_start = query.window_start_ts if query.window_start_ts is not None else entry.start_ts
-                check_end = query.window_end_ts if query.window_end_ts is not None else entry.end_ts
-                rev_check = self._revoker.check_window(entry.tanker_id, check_start, check_end)
-                if rev_check.revoked:
-                    revoked_ids.append(entry.slot_id)
+                # Adjudicate against the SLOT's own full window, never the query
+                # window: a later query must not dodge an earlier leach hold on the
+                # same tanker by simply asking for a narrower time range.
+                bookable = self._revoker.bookable_windows(
+                    entry.tanker_id,
+                    entry.start_ts,
+                    entry.end_ts,
+                    query_start_ts=query.window_start_ts,
+                    query_end_ts=query.window_end_ts,
+                )
+                if not bookable:
+                    # A slot is fully blocked only when its own window is under a
+                    # contamination hold with no certified-clean overlap.
+                    full_check = self._revoker.check_window(
+                        entry.tanker_id, entry.start_ts, entry.end_ts
+                    )
+                    if full_check.revoked:
+                        revoked_ids.append(entry.slot_id)
+                    else:
+                        blocked_ids.append(entry.slot_id)
                     continue
                 eligible[entry.slot_id] = entry
+                bookable_by_slot[entry.slot_id] = bookable
                 inv_raw_by_slot[entry.slot_id] = raw_inv * query.inverted_scale
 
             if not eligible:
@@ -127,6 +147,7 @@ class FillBerthSearchService:
                     cache_hits_total=self._hits,
                     cache_misses_total=self._misses,
                     invalidations_total=self._invalidations,
+                    blocked_slot_ids=sorted(blocked_ids),
                 )
                 self._cache[ck] = outcome
                 return outcome
@@ -170,6 +191,10 @@ class FillBerthSearchService:
                         rrf_contribution=round(c_tel, 10),
                     ),
                 )
+                windows = tuple(bookable_by_slot[slot_id])
+                full_span = entry.end_ts - entry.start_ts
+                bookable_span = sum(w.end_ts - w.start_ts for w in windows)
+                partially_blocked = bookable_span < full_span
                 fused_list.append(
                     FusedBerthCandidate(
                         slot_id=entry.slot_id,
@@ -191,6 +216,8 @@ class FillBerthSearchService:
                         particle_005um=entry.particle_005um,
                         capacity_liters=entry.capacity_liters,
                         cycle_count=entry.cycle_count,
+                        bookable_windows=windows,
+                        partially_blocked=partially_blocked,
                     )
                 )
 
@@ -205,6 +232,7 @@ class FillBerthSearchService:
                 cache_hits_total=self._hits,
                 cache_misses_total=self._misses,
                 invalidations_total=self._invalidations,
+                blocked_slot_ids=sorted(blocked_ids),
             )
             self._cache[ck] = outcome
             return outcome

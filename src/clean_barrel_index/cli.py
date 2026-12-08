@@ -26,6 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     deg = sub.add_parser("degraded", help="Run dirty-input rejection and unwritable-path fallback demo")
     deg.add_argument("--blocker-path", default=None, help="Regular file path used as directory blocker")
 
+    rein = sub.add_parser("reinspect", help="Submit wash reinspection clearance reports (idempotent)")
+    rein.add_argument("--report-file", required=True, help="Path to reinspection reports JSON")
+    rein.add_argument("--publish-epoch", default=None, help="Optional epoch id to publish the clearance under")
+
     srch = sub.add_parser("search", help="Search available ultrapure PFA drum/ISO tanker fill berths")
     srch.add_argument("--grade", default="G5", help="Purity grade or alias (e.g. G5, SEMI-G4)")
     srch.add_argument("--chemical", default="EL_HF", help="Chemical service or alias (e.g. EL_HF, HF-49-EL)")
@@ -62,6 +66,12 @@ def dispatch_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, obje
         if args.command == "degraded":
             blocker = Path(args.blocker_path) if args.blocker_path else None
             return 0, pipe.run_degraded_demo(blocker_path=blocker)
+
+        if args.command == "reinspect":
+            doc = json.loads(Path(args.report_file).read_text(encoding="utf-8"))
+            reports = doc.get("reports", doc if isinstance(doc, list) else [])
+            res = pipe.submit_reinspections(reports, publish_epoch_id=args.publish_epoch)
+            return 0, res
 
         if args.command == "search":
             tags = tuple(t.strip() for t in args.tags.split(",") if t.strip())

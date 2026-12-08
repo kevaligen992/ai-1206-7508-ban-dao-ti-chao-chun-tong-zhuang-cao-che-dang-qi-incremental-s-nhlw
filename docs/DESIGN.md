@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | `tanker_delta_intake` | 增量槽车档期摄取、等价类别名折叠、ppt/ppb 换算与畸形拒收 | `POST /api/tankers/deltas` / `cli demo` | `src/clean_barrel_index/tanker_delta_intake/service.py` | `tests/test_tanker_delta_intake.py` |
 | `ppt_grade_slot_idx` | 洁净等级/DISS接头/专车化学品倒排段构建、原子合并与配置哈希缓存 | `GET /api/segments/status` | `src/clean_barrel_index/ppt_grade_slot_idx/service.py` | `tests/test_ppt_grade_slot_idx.py` |
-| `leach_abort_revoker` | ICP-MS 金属离子析出超标撤单墓碑、半开时间窗校验与快照还原 | `POST /api/leach/revoke` / `POST /api/leach/restore` | `src/clean_barrel_index/leach_abort_revoker/service.py` | `tests/test_leach_abort_revoker.py` |
+| `leach_abort_revoker` | ICP-MS 金属离子析出超标撤单墓碑、冲洗复检放行、半开时间窗校验、可约窗口裁定与快照还原 | `POST /api/leach/revoke` / `POST /api/leach/reinspect` / `POST /api/leach/restore` | `src/clean_barrel_index/leach_abort_revoker/service.py` | `tests/test_leach_abort_revoker.py` / `tests/test_reinspection_clearance.py` |
 | `fill_berth_search` | 倒排等级匹配与稀疏氮封遥测匹配 RRF 多路召回及配置哈希缓存 | `POST /api/berths/search` / `cli search` | `src/clean_barrel_index/fill_berth_search/service.py` | `tests/test_fill_berth_search.py` |
 | `drum_purity_scorer` | 单趟 Welford 特征标准化与批不变候选槽车纯度评分 | `POST /api/purity/score` | `src/clean_barrel_index/drum_purity_scorer/service.py` | `tests/test_drum_purity_scorer.py` |
 | `tanker_epoch_vault` | SQLite WAL `BEGIN IMMEDIATE` 乐观锁世代切换回滚与下游失效广播 | `POST /api/epoch/advance` / `POST /api/epoch/rollback` / `cli epoch` | `src/clean_barrel_index/tanker_epoch_vault/service.py` | `tests/test_tanker_epoch_vault.py` |
@@ -21,7 +21,11 @@
 | 边界场景 | 潜在风险 | 本项目设计策略 | 代码实现 | 验证测试 |
 |---|---|---|---|---|
 | 多源纯度别名与输入乱序 | 同一纯度等级因别名书写顺序不同折叠成不同规范键 | 采用并查集等价类合并与固定等级序列/字典序代表元规则 | `src/clean_barrel_index/tanker_delta_intake/service.py` | `tests/test_tanker_delta_intake.py` |
-| 相邻氮封吹扫与灌装窗口 | 闭区间判定将边界相接的安全档期误判为撤单冲突 | 全链路统一采用 UTC 半开区间 `[start, end)` 重叠条件 | `src/clean_barrel_index/leach_abort_revoker/service.py` | `tests/test_leach_abort_revoker.py` |
+| 相邻氮封吹扫与灌装窗口 | 闭区间判定将边界相接的安全档期误判为撤单冲突 | 全链路统一采用 UTC 半开区间 `[start, end)` 重叠条件，窗口并集仅合并严格重叠、相邻边界保持独立 | `src/clean_barrel_index/leach_abort_revoker/service.py` | `tests/test_leach_abort_revoker.py` |
+| 查询窗口收窄避开早先析出告警 | 用查询时间而非档期自身窗口判定撤单，使洗净前档期借窄查询回流结果 | 封禁只按档期自身窗口裁定，查询窗仅裁剪可约子段；有生效墓碑即整档隔离 | `src/clean_barrel_index/leach_abort_revoker/service.py` / `src/clean_barrel_index/fill_berth_search/service.py` | `tests/test_search_bookable_windows.py` |
+| 冲洗复检仅证实部分时段洁净 | 整档停用会错过复检边界之后的灌装单，或误把整档恢复 | 放行窗与墓碑取交后仅重开证实段，输出 `bookable_windows` 分段裁定而非全有全无 | `src/clean_barrel_index/leach_abort_revoker/service.py` | `tests/test_reinspection_clearance.py` |
+| 复检报告提交失败后重试 | 重试产生重复放行、台账重复入账 | `report_id` 撤单域幂等 + 台账 `append_idempotent_event` 哈希链幂等键，每报告仅一条 `REINSPECTION_RELEASE` | `src/clean_barrel_index/ultrapure_index_ledger/service.py` / `src/clean_barrel_index/pipeline.py` | `tests/test_ledger_idempotency.py` / `tests/test_reinspection_pipeline_e2e.py` |
+| 世代切换/回滚后放行与撤单状态漂移 | 回滚丢失仍生效撤单，或复活目标世代之后的放行 | 墓碑与放行双序列纳入 SQLite 世代快照与 `config_hash`，回滚按快照恢复并重建幂等索引 | `src/clean_barrel_index/tanker_wal_store.py` / `src/clean_barrel_index/tanker_epoch_vault/service.py` | `tests/test_clearance_epoch_persistence.py` |
 | 并发世代推进与回滚覆盖 | 陈旧客户端基于过期版本覆写最新槽车世代视图 | SQLite WAL `BEGIN IMMEDIATE` 事务内原子校验 `expected_version` | `src/clean_barrel_index/tanker_wal_store.py` | `tests/test_tanker_epoch_vault.py` |
 | 大基准偏置与常数遥测特征 | 朴素平方均值公式出现负方差 `NaN` 或零方差除零异常 | 单趟 Welford 在线归约并在 `sqrt(var + eps)` 内加稳定项 | `src/clean_barrel_index/drum_purity_scorer/service.py` | `tests/test_drum_purity_scorer.py` |
 | 异构多路召回量纲悬殊 | 倒排原始分放大千倍后垄断排序结果 | 采用纯秩倒数融合 RRF 与确定性 `slot_id` 决胜 | `src/clean_barrel_index/fill_berth_search/service.py` | `tests/test_fill_berth_search.py` |

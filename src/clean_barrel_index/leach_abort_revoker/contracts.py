@@ -86,7 +86,86 @@ class WindowCheckResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ReinspectionClearance:
+    """A certified-clean half-open window issued after a wash/reinspection.
+
+    A clearance only lifts contamination holds inside ``[start_ts, end_ts)``.
+    The same ``report_id`` is the idempotency key: retried submissions must not
+    create a second effective release.
+    """
+
+    clearance_id: str
+    report_id: str
+    tanker_id: str
+    purity_tier: str
+    start_ts: int
+    end_ts: int
+    wash_cycle_count: int
+    lab_batch_id: str
+    reason_code: str
+    epoch_id: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "clearance_id": self.clearance_id,
+            "report_id": self.report_id,
+            "tanker_id": self.tanker_id,
+            "purity_tier": self.purity_tier,
+            "start_ts": self.start_ts,
+            "end_ts": self.end_ts,
+            "wash_cycle_count": self.wash_cycle_count,
+            "lab_batch_id": self.lab_batch_id,
+            "reason_code": self.reason_code,
+            "epoch_id": self.epoch_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReinspectionSubmission:
+    report_id: str
+    tanker_id: str
+    purity_tier: str
+    start_ts: int
+    end_ts: int
+    wash_cycle_count: int = 0
+    lab_batch_id: str = ""
+    reason_code: str = "WASH_REINSPECTION_PASS"
+    actor: str = "lab-reinspector"
+
+
+@dataclass(frozen=True, slots=True)
+class ReinspectionSubmissionResult:
+    accepted: bool
+    duplicate: bool
+    status_code: str
+    clearance: ReinspectionClearance | None
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "accepted": self.accepted,
+            "duplicate": self.duplicate,
+            "status_code": self.status_code,
+            "clearance": self.clearance.to_dict() if self.clearance else None,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BookableWindow:
+    """A bookable half-open sub-range of a slot after tombstone/clearance adjudication."""
+
+    start_ts: int
+    end_ts: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"start_ts": self.start_ts, "end_ts": self.end_ts}
+
+
+@dataclass(frozen=True, slots=True)
 class RevokerSnapshot:
     epoch_id: str
     tombstones_by_tanker: dict[str, tuple[RevocationTombstone, ...]] = field(default_factory=dict)
     total_count: int = 0
+    clearances_by_tanker: dict[str, tuple[ReinspectionClearance, ...]] = field(default_factory=dict)
+    clearance_count: int = 0

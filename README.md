@@ -9,6 +9,7 @@
 - **增量摄取与别名等价折叠（`tanker_delta_intake`）**：化学纯度等级与电子特化品别名并查集规范化（与输入顺序无关），`ppt`/`ppb`/`ppm` 精密单位换算与畸形值拦截，UTC 时区归一及序号幂等去重。
 - **洁净等级倒排段索引（`ppt_grade_slot_idx`）**：按 `purity_tier`、`diss_valve`、`chemical_service` 与灌装站台建倒排段，支持写时复制原子段合并与 `config_hash` 绑定查询缓存。
 - **析出超标撤单与快照恢复（`leach_abort_revoker`）**：ICP-MS 金属离子析出超标自动生成撤单墓碑，严格按 UTC 半开区间 `[start, end)` 判定氮封吹扫与灌装窗口冲突，并支持按世代号快照回滚。
+- **冲洗复检放行与可约窗口裁定（`leach_abort_revoker`）**：槽车有生效墓碑即整档隔离（按档期自身窗口裁定，收窄查询无法避开告警）；复检报告以 `report_id` 幂等，仅重开其证实洁净的半开段，跨复检边界的档期输出确定性 `bookable_windows` 分段，台账对每个报告仅入账一次 `REINSPECTION_RELEASE`。
 - **多路灌装槽车检索（`fill_berth_search`）**：融合洁净等级倒排匹配与稀疏氮封/设备遥测标签匹配，采用纯秩倒数融合（RRF）消除跨通道量纲偏差，绑定 `config_hash` 缓存。
 - **批不变纯度稳健评分（`drum_purity_scorer`）**：单趟 Welford 方差与 Z-Score 归一化抵御 `1e5` 大偏置消除与零方差退化，并在混合长度补齐批次下保持与单条评分一致。
 - **原子世代控制与级联失效（`tanker_epoch_vault`）**：基于 SQLite WAL `BEGIN IMMEDIATE` 乐观版本锁推进或回滚世代，校验配置 DAG 无环并广播更新 `config_hash`。
@@ -38,6 +39,7 @@ PYTHONPATH=src python3 -m clean_barrel_index.server
 - `demo`：加载 `configs/` 与 `sample_data/` 运行完整发布、析出撤单与回滚演示并输出 JSON。
 - `degraded`：演示畸形 ppt/ppb 拒收、过期版本拦截以及不可写路径内存降级。
 - `search`：按 `--grade`、`--diss`、`--chemical`、`--tags`、`--window-start`、`--window-end` 检索可用槽车。
+- `reinspect`：按 `--report-file` 提交冲洗复检放行报告（`report_id` 幂等，可带 `--publish-epoch` 发布世代）。
 - `epoch`：查看或切换/回滚世代视图（`--action status|switch|rollback`）。
 - `eval`：运行离线评估样例并输出 MRR、NDCG@k、Recall@k 与空集/全负桶统计。
 
@@ -48,6 +50,7 @@ PYTHONPATH=src python3 -m clean_barrel_index.server
 - `POST /api/tankers/deltas`：增量槽车档期摄取
 - `GET /api/segments/status`：倒排段与缓存统计
 - `POST /api/leach/revoke`：登记金属析出超标撤单墓碑
+- `POST /api/leach/reinspect`：提交幂等的冲洗复检放行报告并返回可约窗口裁定
 - `POST /api/leach/restore`：恢复指定世代墓碑快照
 - `POST /api/berths/search`：多路召回检索可灌装槽车
 - `POST /api/purity/score`：批不变纯度稳健打分

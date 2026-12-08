@@ -1,0 +1,27 @@
+{
+  "lab_batch_id": "icpms-reinspect-20261206-01",
+  "reports": [
+    {
+      "report_id": "RIN-RPT-001",
+      "tanker_id": "PFA-DRM-220",
+      "purity_grade": "G5",
+      "window_start": "2026-12-06T11:00:00Z",
+      "window_end": "2026-12-06T12:00:00Z",
+      "wash_cycle_count": 3,
+      "lab_batch_id": "icpms-reinspect-20261206-01",
+      "reason_code": "WASH_REINSPECTION_PASS",
+      "actor": "lab-reinspector"
+    },
+    {
+      "report_id": "RIN-RPT-002",
+      "tanker_id": "PFA-ISO-901",
+      "purity_grade": "SEMI_G5_10PPT",
+      "window_start": "2026-12-06T10:00:00Z",
+      "window_end": "2026-12-06T12:00:00Z",
+      "wash_cycle_count": 2,
+      "lab_batch_id": "icpms-reinspect-20261206-01",
+      "reason_code": "WASH_REINSPECTION_PASS",
+      "actor": "lab-reinspector"
+    }
+  ]
+}
